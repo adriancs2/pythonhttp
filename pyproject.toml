@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pythonhttp"
+version = "0.1.0"
+description = "Zero-dependency HTTP/1.1 wire engine, web toolkit, and server ported 1:1 in behaviour and API from cshttp."
+readme = "README.md"
+license = { text = "Unlicense" }
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["src"]
