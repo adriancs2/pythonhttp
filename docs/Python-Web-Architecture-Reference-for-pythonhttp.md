@@ -17,7 +17,7 @@ This reference defines the **Pageless Web Architecture** for building high-perfo
 
 ## Entry Point, Static Files & Routing (`app.py`)
 
-Every incoming request enters `on_request()`. Guard private folders, serve static files via `Response.transmit_file`, restore user session state, and route via `path`. Every feature uses **two routes**: a page handler (`/books`) and an API handler (`/bookapi`).
+Every incoming request enters `on_request()`. Put **all** public static files (shared and per-module `css/`, `js/`, `images/`) inside a single `/assets/` folder so static routing is **one single `if` check** instead of scanning a list of folders on every dynamic request. Then restore user session state and route via `path`. Every feature uses **two routes**: a page handler (`/books`) and an API handler (`/bookapi`).
 
 ```python
 from pythonhttp import Request, Response, StaticFiles, WebApp
@@ -31,8 +31,6 @@ from rh import (
     user_profile_page,
 )
 
-STATIC_FOLDERS = ("css", "js", "assets")
-
 
 def on_request() -> None:
     path = Request.path.lower().strip().rstrip("/")
@@ -44,14 +42,10 @@ def on_request() -> None:
         not_found_page.handle_request()
         return
 
-    # 2. Static file handler (safe_combine returns None if the path leaves its own folder)
-    folder = next((f for f in STATIC_FOLDERS if path.startswith(f"/{f}/")), None)
-    if folder is not None or path == "/favicon.ico":
-        file_path = (
-            StaticFiles.safe_combine(WebApp.map_path(f"~/{folder}"), path[len(folder) + 2 :])
-            if folder is not None
-            else WebApp.map_path("~/favicon.ico")
-        )
+    # 2. Single static file branch: all public folders live under /assets/
+    #    (safe_combine returns None if the path leaves the assets folder)
+    if path.startswith("/assets/"):
+        file_path = StaticFiles.safe_combine(WebApp.map_path("~/assets"), path[8:])
         has_version = bool(Request.query_string["v"])
         Response.set_header(
             "Cache-Control",
@@ -74,6 +68,9 @@ def on_request() -> None:
     if path == "/bookapi":
         book_page_api.handle_request()
         return
+    if path == "/favicon.ico":
+        Response.transmit_file(WebApp.map_path("~/assets/images/favicon.ico"))
+        return
 
     # 5. Prefix routes for parameterized URLs (avoid query strings on page URLs)
     if path.startswith("/u/"):
@@ -91,7 +88,9 @@ if __name__ == "__main__":
     WebApp.run(8080, on_request)
 ```
 
-> **Checking the start of the URL is not enough.** `Request.path` is already percent-decoded, so a request for `/js/..%2fapp_data/config.json` arrives as `/js/../app_data/config.json`: it passes the private-folder check and still starts with `/js/`. Always resolve static files against their own folder with `StaticFiles.safe_combine()` (or serve them with `StaticFiles.try_serve()`), never against the application root. `transmit_file()` sends whatever physical path it is given and does no containment check of its own.
+> **Why one `/assets/` folder instead of multiple static prefixes?** Grouping `assets/css/`, `assets/js/`, `assets/images/`, and module folders like `assets/acc/js/` or `assets/hostel/css/` under one `/assets/` prefix means every dynamic request does **1 prefix check** instead of N, creates one clear security boundary (public inside `assets/`, private everywhere else), and maps to a single `location /assets/` rule in Nginx or a CDN.
+
+> **Checking the start of the URL is not enough.** `Request.path` is already percent-decoded, so a request for `/assets/..%2fapp_data/config.json` arrives as `/assets/../app_data/config.json`: it passes the private-folder check and still starts with `/assets/`. Always resolve static files against their own folder with `StaticFiles.safe_combine()` (or serve them with `StaticFiles.try_serve()`), never against the application root. `transmit_file()` sends whatever physical path it is given and does no containment check of its own.
 
 ---
 
@@ -134,8 +133,11 @@ if __name__ == "__main__":
     book_page.py
     book_page_api.py          <-- API Handlers
     not_found_page.py
-/css/ (site.css, books.css, components/book-picker.css)
-/js/  (site.js, books.js, components/book-picker.js)
+/assets/                      <-- Single public static root (1 if-check in on_request)
+    css/    (site.css, books.css, components/book-picker.css)
+    js/     (site.js, books.js, components/book-picker.js)
+    images/ (favicon.ico, logo.png)
+    acc/    (optional per-module subfolders: css/, js/, images/)
 /App_Data/uploads/            <-- Private uploaded files (never served directly)
 ```
 
@@ -250,8 +252,8 @@ def handle_request() -> None:
         title="Home",
         description="Welcome",
         body_class="page-home",
-        extra_header_text=StaticAsset.css("/css/home.css"),
-        extra_footer_text=StaticAsset.script("/js/home.js"),
+        extra_header_text=StaticAsset.css("/assets/css/home.css"),
+        extra_footer_text=StaticAsset.script("/assets/js/home.js"),
     )
 
     parts = [
@@ -284,7 +286,7 @@ class StaticAsset:
 
     @staticmethod
     def component(name: str) -> str:
-        return f"{StaticAsset.css(f'/css/components/{name}.css')}\n{StaticAsset.script(f'/js/components/{name}.js')}"
+        return f"{StaticAsset.css(f'/assets/css/components/{name}.css')}\n{StaticAsset.script(f'/assets/js/components/{name}.js')}"
 
     @staticmethod
     def _version(path: str) -> str:
@@ -320,9 +322,9 @@ class StaticAsset:
 
 2. **Static Behavior in External Files**: All logic and event listeners live in external `.js` files loaded via `StaticAsset.script()`.
 3. **File Scoping**:
-   * `site.js`: App-wide logic (must guard element lookups: `if (!el) return`).
-   * `/js/<page>.js`: Page-specific logic.
-   * `/js/components/<name>.js`: Reusable widgets (IIFE exposing constructor on `window`, receives data via `options`, DOM queries scoped to mount point, implements `destroy()`).
+   * `/assets/js/site.js`: App-wide logic (must guard element lookups: `if (!el) return`).
+   * `/assets/js/<page>.js`: Page-specific logic.
+   * `/assets/js/components/<name>.js`: Reusable widgets (IIFE exposing constructor on `window`, receives data via `options`, DOM queries scoped to mount point, implements `destroy()`).
 4. **Execution Timing**: Data islands precede script tags. Defer DOM execution to `document.addEventListener('DOMContentLoaded', ...)` inside the external file.
 5. **Print-Document Exception**: Routes whose primary output is a printable HTML document should be server-rendered as final static HTML and contain **no JavaScript at all**, avoiding timing/race issues in browser or headless Chromium printing.
 
@@ -330,9 +332,9 @@ class StaticAsset:
 
 ## CSS Organization Rules
 
-1. **App-wide (`/css/site.css`)**: Shared layout, reset, colors, navbar/footer.
-2. **Page-specific (`/css/<page>.css`)**: Scoped under `body_class` (e.g., `.page-books .card { ... }`).
-3. **Component (`/css/components/<name>.css`)**: Scoped by component prefix (e.g., `.bookpicker-item`).
+1. **App-wide (`/assets/css/site.css`)**: Shared layout, reset, colors, navbar/footer.
+2. **Page-specific (`/assets/css/<page>.css`)**: Scoped under `body_class` (e.g., `.page-books .card { ... }`).
+3. **Component (`/assets/css/components/<name>.css`)**: Scoped by component prefix (e.g., `.bookpicker-item`).
 4. **Dynamic Styles**: Emit dynamic CSS values as custom properties in inline data islands (`<style>:root { --brand: #E0F3EF; }</style>`); keep rules in `.css` files.
 5. **Print-Document Exception**: For print/PDF-oriented HTML documents, prefer a **self-contained `<style>...</style>` block inside `<head>`** rather than external CSS fetches, making headless rendering deterministic. Keep normal interactive pages on versioned external CSS via `StaticAsset.css()`.
 
@@ -555,7 +557,7 @@ on_request() (app.py, running on ThreadPoolExecutor worker)
   │
   ├──► Block private folders (/app_data, /engine, /rh -> 404)
   │
-  ├──► Static files (/css/, /js/, /assets/ -> StaticFiles.safe_combine -> Response.transmit_file + Cache-Control: public, immutable if ?v= else public, no-cache)
+  ├──► Static files (single check: /assets/ -> StaticFiles.safe_combine -> Response.transmit_file + Cache-Control: public, immutable if ?v= else public, no-cache)
   │
   ├──► AppSession.try_restore_from_cookie() (ssid -> RAM; lsid -> DB rehydrate)
   │
